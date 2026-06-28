@@ -8,7 +8,7 @@ import urllib.parse
 from bs4 import BeautifulSoup
 from typing import List, Dict
 
-KEYWORD = "통합환경인허가"
+KEYWORD = "환경인허가"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
