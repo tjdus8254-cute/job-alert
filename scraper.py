@@ -1,5 +1,5 @@
 """
-scraper.py — 사람인, 잡코리아, 원티드, 나라일터에서 '환경' 채용 공고 수집
+scraper.py — 사람인, 잡코리아, 원티드, 나라일터에서 채용 공고 수집
 """
 
 import requests
@@ -27,7 +27,7 @@ def scrape_saramin() -> List[Dict]:
         jobs = []
         for entry in feed.entries:
             link = entry.get("link", "")
-            job_id = link.split("rec_idx=")[-1].split("&")[0] if "rec_idx=" in link else link
+            job_id = link.split("rec_idx=")[-1].split("&")[0] if "rec_idx=" in link else link[-20:]
             jobs.append({
                 "id": f"saramin_{job_id}",
                 "title": entry.get("title", "").strip(),
@@ -43,31 +43,27 @@ def scrape_saramin() -> List[Dict]:
 
 
 def scrape_wanted() -> List[Dict]:
-    """원티드 검색 API"""
+    """원티드 검색 페이지 스크래핑"""
     try:
-        url = "https://www.wanted.co.kr/api/v4/jobs"
-        params = {
-            "job_sort": "job.latest_order",
-            "locations": "all",
-            "years": -1,
-            "keyword": KEYWORD,
-            "limit": 20,
-        }
-        resp = requests.get(url, params=params, headers={
-            **HEADERS,
-            "wanted-user-language": "ko",
-            "wanted-user-country": "KR",
-        }, timeout=10)
+        encoded = urllib.parse.quote(KEYWORD)
+        url = f"https://www.wanted.co.kr/search?query={encoded}&tab=job"
+        resp = requests.get(url, headers=HEADERS, timeout=10)
         resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
         jobs = []
-        for job in resp.json().get("data", []):
-            jobs.append({
-                "id": f"wanted_{job.get('id')}",
-                "title": job.get("title", "").strip(),
-                "company": job.get("company", {}).get("name", "").strip(),
-                "url": f"https://www.wanted.co.kr/wd/{job.get('id')}",
-                "source": "원티드",
-            })
+        for item in soup.select("a[href*='/wd/']")[:20]:
+            href = item.get("href", "")
+            job_id = href.split("/wd/")[-1].split("?")[0]
+            title_el = item.select_one("strong, .job-card-title")
+            company_el = item.select_one(".job-card-company, span")
+            if job_id and title_el:
+                jobs.append({
+                    "id": f"wanted_{job_id}",
+                    "title": title_el.get_text(strip=True),
+                    "company": company_el.get_text(strip=True) if company_el else "",
+                    "url": f"https://www.wanted.co.kr/wd/{job_id}",
+                    "source": "원티드",
+                })
         print(f"[원티드] {len(jobs)}건 수집")
         return jobs
     except Exception as e:
@@ -84,16 +80,14 @@ def scrape_jobkorea() -> List[Dict]:
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
         jobs = []
-
-        # 공고 목록 선택자 (잡코리아 구조 기준)
-        for item in soup.select(".list-default .list-item, .recruit-info")[:20]:
-            title_el = item.select_one(".title a, .tit a")
-            company_el = item.select_one(".corp-name a, .name")
+        for item in soup.select("article.list-item, .recruit-info, li.list-item")[:20]:
+            title_el = item.select_one("a.title, .tit a, h2 a")
+            company_el = item.select_one(".corp-name a, .name a, .corp a")
             if not title_el:
                 continue
             href = title_el.get("href", "")
             full_url = f"https://www.jobkorea.co.kr{href}" if href.startswith("/") else href
-            job_id = href.split("GI=")[-1].split("&")[0] if "GI=" in href else href
+            job_id = href.split("GI=")[-1].split("&")[0] if "GI=" in href else href[-20:]
             jobs.append({
                 "id": f"jobkorea_{job_id}",
                 "title": title_el.get_text(strip=True),
@@ -112,23 +106,19 @@ def scrape_work_go_kr() -> List[Dict]:
     """나라일터(work.go.kr) 채용 공고 파싱"""
     try:
         encoded = urllib.parse.quote(KEYWORD)
-        url = (
-            "https://www.work.go.kr/empInfo/empInfoSrch/list/dtlEmpSrchList.do"
-            f"?srcKeyword={encoded}&resultCnt=20"
-        )
+        url = f"https://www.work.go.kr/empInfo/empInfoSrch/list/dtlEmpSrchList.do?srcKeyword={encoded}&resultCnt=20"
         resp = requests.get(url, headers=HEADERS, timeout=10)
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
         jobs = []
-
-        for item in soup.select(".tplList tbody tr, .rlist li")[:20]:
-            title_el = item.select_one("td.title a, .title a")
-            company_el = item.select_one("td.corp, .corp")
+        for item in soup.select("table.tblList tbody tr, .list-default li")[:20]:
+            title_el = item.select_one("td.title a, .title a, a.linkTitle")
+            company_el = item.select_one("td:nth-child(2), .corp")
             if not title_el:
                 continue
             href = title_el.get("href", "")
             full_url = f"https://www.work.go.kr{href}" if href.startswith("/") else href
-            job_id = href.split("recrutNo=")[-1].split("&")[0] if "recrutNo=" in href else href[:50]
+            job_id = href.split("recrutNo=")[-1].split("&")[0] if "recrutNo=" in href else href[-20:]
             jobs.append({
                 "id": f"work_{job_id}",
                 "title": title_el.get_text(strip=True),
@@ -143,6 +133,37 @@ def scrape_work_go_kr() -> List[Dict]:
         return []
 
 
+def scrape_incruit() -> List[Dict]:
+    """인크루트 검색 결과 파싱"""
+    try:
+        encoded = urllib.parse.quote(KEYWORD)
+        url = f"https://search.incruit.com/list/search.asp?col=job&q={encoded}"
+        resp = requests.get(url, headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        jobs = []
+        for item in soup.select(".cell_recruit, .job_list li, .list_job li")[:20]:
+            title_el = item.select_one(".job_tit a, .tit a, a.title")
+            company_el = item.select_one(".corp_name, .company, .name")
+            if not title_el:
+                continue
+            href = title_el.get("href", "")
+            full_url = f"https://www.incruit.com{href}" if href.startswith("/") else href
+            job_id = href.split("jobcode=")[-1].split("&")[0] if "jobcode=" in href else href[-20:]
+            jobs.append({
+                "id": f"incruit_{job_id}",
+                "title": title_el.get_text(strip=True),
+                "company": company_el.get_text(strip=True) if company_el else "",
+                "url": full_url,
+                "source": "인크루트",
+            })
+        print(f"[인크루트] {len(jobs)}건 수집")
+        return jobs
+    except Exception as e:
+        print(f"[인크루트] 오류: {e}")
+        return []
+
+
 def scrape_all() -> List[Dict]:
     """전체 사이트에서 공고 수집"""
     jobs = []
@@ -150,4 +171,5 @@ def scrape_all() -> List[Dict]:
     jobs.extend(scrape_wanted())
     jobs.extend(scrape_jobkorea())
     jobs.extend(scrape_work_go_kr())
+    jobs.extend(scrape_incruit())
     return jobs
